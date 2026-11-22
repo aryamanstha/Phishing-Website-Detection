@@ -161,7 +161,7 @@ def prepare_data(config: Config, verbose: bool = True, tfidf: bool = False) -> D
     val_df = train_full.iloc[va_idx].reset_index(drop=True)
 
     # Numeric features: log1p on long-tailed counts, scale on train only, clip to [-3, 3]
-    # (the RBF-KAN grid covers [-3, 3]), then one-hot the 20 most common training TLDs.
+    # (limits the effect of extreme values), then one-hot the 20 most common training TLDs.
     numeric = [c for c in df.columns if c not in NON_FEATURE_COLS]
     log_cols = [c for c in numeric if c not in BINARY + RATIO_OR_ENTROPY]
     top_tlds = train_df["tld"].value_counts().head(20).index.tolist()

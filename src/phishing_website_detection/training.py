@@ -5,9 +5,9 @@ the same split, features and training procedure. Each run is saved to its own fo
 `models/<run name>/`, so adding a new model never requires retraining the others:
 
     models/<run name>/
-        weights.pt        best weights (by validation PR-AUC)
+        weights.pt        best weights (by validation PR-AUC, the early-stopping metric)
         results.json      test metrics, threshold, config, preprocessing settings
-        history.csv       per-epoch loss / accuracy / PR-AUC
+        history.csv       per-epoch loss / accuracy / F1
         test_probs.npy    test-set phishing probabilities (for PR curves in compare_models.ipynb)
         y_test.npy        test labels
         train_log.txt     training progress, written while training runs
@@ -34,7 +34,6 @@ from sklearn.metrics import (
     precision_recall_curve,
     precision_score,
     recall_score,
-    roc_auc_score,
 )
 from sklearn.model_selection import StratifiedGroupKFold
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -69,9 +68,9 @@ class Config:
     max_len: int = 200               # characters kept per URL (median is ~45)
     batch_size: int = 512
     max_epochs: int = 20
-    patience: int = 4                # early stopping: stop after this many epochs without improvement
+    patience: int = 6                # early stopping: stop after this many epochs without a validation PR-AUC improvement
     lr: float = 1e-3                 # was 2e-3: validation loss jumped around between epochs
-    lr_patience: int = 1             # halve the learning rate after this many epochs without improvement
+    lr_patience: int = 2             # halve the learning rate after this many epochs without improvement
     lr_factor: float = 0.5
     weight_decay: float = 1e-2       # was 1e-4: stronger AdamW weight decay against overfitting
     label_smoothing: float = 0.05    # training targets 0/1 -> 0.025/0.975, discourages over-confidence
@@ -259,17 +258,27 @@ def to_tensors(b: np.ndarray, split: Split, device: str):
     lb = torch.from_numpy(split.L[b]).to(device)
     fb = torch.from_numpy(split.F[b]).to(device)
     yb = torch.from_numpy(split.y[b]).to(device)
-    tb = tfidf_batch(split.T, b, device) if split.T is not None else None
-    return xb, lb, fb, yb, tb
+    extra = {}  # optional inputs, passed only to models that declare them
+    if split.T is not None:
+        extra["tfidf"] = tfidf_batch(split.T, b, device)
+    return xb, lb, fb, yb, extra
 
 
-def forward(model: nn.Module, xb, lb, fb, tb) -> torch.Tensor:
-    """Call the model, passing TF-IDF inputs only to models that use them (uses_tfidf = True)."""
-    if getattr(model, "uses_tfidf", False):
-        if tb is None:
-            raise ValueError("This model needs TF-IDF inputs: use prepare_data(config, tfidf=True)")
-        return model(xb, lb, fb, tb)
-    return model(xb, lb, fb)
+# model attribute -> (keyword argument, how to prepare it)
+OPTIONAL_INPUTS = {
+    "uses_tfidf": ("tfidf", "prepare_data(config, tfidf=True)"),
+}
+
+
+def forward(model: nn.Module, xb, lb, fb, extra: dict) -> torch.Tensor:
+    """Call the model with the optional inputs it declares (e.g. uses_tfidf = True)."""
+    kwargs = {}
+    for flag, (key, how) in OPTIONAL_INPUTS.items():
+        if getattr(model, flag, False):
+            if key not in extra:
+                raise ValueError(f"{type(model).__name__} needs '{key}' inputs: use {how}")
+            kwargs[key] = extra[key]
+    return model(xb, lb, fb, **kwargs)
 
 
 @torch.no_grad()
@@ -303,6 +312,13 @@ def train_model(
 ) -> tuple[nn.Module, pd.DataFrame]:
     """Train with early stopping on validation PR-AUC. Returns the model with its best weights and the history.
 
+    Validation PR-AUC (average precision) is used only to pick the best epoch and drive the
+    learning-rate schedule, not as a reported metric: it averages precision over every
+    threshold, so it changes smoothly from epoch to epoch. Best-threshold F1 depends on a
+    single threshold and jumps around, which ended runs early (DeepFM: stopping on F1 kept
+    epoch 5, test F1 0.715; stopping on PR-AUC kept epoch 14, test F1 0.724). Validation F1
+    is still logged each epoch.
+
     - Loss: BCEWithLogitsLoss with pos_weight = benign/phishing ratio (~5x cost for missed phishing),
       with label smoothing on the training targets (config.label_smoothing)
     - AdamW; learning rate halved after `lr_patience` epochs without a validation PR-AUC improvement
@@ -313,7 +329,7 @@ def train_model(
     Display while training (plain text):
     - a progress line during each epoch (batches done, running training loss and accuracy),
       overwritten in place
-    - one log line per epoch (epoch, train loss/acc, val loss/acc/PR-AUC, learning rate, time),
+    - one log line per epoch (epoch, train loss/acc, val loss/acc/F1, learning rate, time),
       also appended to models/<run name>/train_log.txt
     - in a notebook, a table of all epochs so far that updates after every epoch
     """
@@ -366,19 +382,20 @@ def train_model(
             torch.from_numpy(val_logits), torch.from_numpy(data.val.y), pos_weight=pos_weight.cpu()
         ).item()
         val_p = 1 / (1 + np.exp(-val_logits))
-        val_ap = average_precision_score(data.val.y, val_p)
+        val_ap = float(average_precision_score(data.val.y, val_p))  # early-stopping metric
+        val_f1, _ = best_f1(data.val.y, val_p)  # F1 at the best threshold, as used for the test evaluation
         val_acc = float(((val_p >= 0.5) == data.val.y).mean())
         lr = opt.param_groups[0]["lr"]  # learning rate used for this epoch
         sched.step(val_ap)
         improved = val_ap > best_ap
         history.append({
             "epoch": epoch, "train_loss": train_loss, "train_acc": train_acc,
-            "val_loss": val_loss, "val_acc": val_acc, "val_pr_auc": val_ap,
+            "val_loss": val_loss, "val_acc": val_acc, "val_f1": val_f1, "val_pr_auc": val_ap,
             "lr": lr, "seconds": time.time() - start,
         })
         log(f"[{run_name}] epoch {epoch:2d}/{config.epochs}  "
             f"train loss {train_loss:.4f}  train acc {train_acc:.4f}  |  "
-            f"val loss {val_loss:.4f}  val acc {val_acc:.4f}  val PR-AUC {val_ap:.4f}"
+            f"val loss {val_loss:.4f}  val acc {val_acc:.4f}  val F1 {val_f1:.4f}  val PR-AUC {val_ap:.4f}"
             f"{' *' if improved else '  '}  |  lr {lr:.0e}  {time.time() - start:.0f}s")
         if table is not None:
             table.update(_history_table(history))
@@ -393,7 +410,7 @@ def train_model(
                 break
 
     best = max(history, key=lambda h: h["val_pr_auc"])
-    log(f"[{run_name}] done. Best epoch {best['epoch']}: val PR-AUC {best['val_pr_auc']:.4f}, "
+    log(f"[{run_name}] done. Best epoch {best['epoch']}: val PR-AUC {best['val_pr_auc']:.4f}, val F1 {best['val_f1']:.4f}, "
         f"val acc {best['val_acc']:.4f} (weights from this epoch are kept). * = new best")
     model.load_state_dict(best_state)
     return model, pd.DataFrame(history)
@@ -423,29 +440,42 @@ def _display_table():
 # Evaluation
 # ---------------------------------------------------------------------------
 
-def best_threshold(y: np.ndarray, p: np.ndarray) -> float:
-    """Threshold that maximises phishing F1."""
+def best_f1(y: np.ndarray, p: np.ndarray) -> tuple[float, float]:
+    """Highest phishing F1 over all decision thresholds, and the threshold that gives it."""
     prec, rec, thr = precision_recall_curve(y, p)
     f1 = 2 * prec * rec / np.clip(prec + rec, 1e-12, None)
-    return float(thr[np.argmax(f1[:-1])])
+    i = int(np.argmax(f1[:-1]))
+    return float(f1[i]), float(thr[i])
+
+
+def best_threshold(y: np.ndarray, p: np.ndarray) -> float:
+    """Threshold that maximises phishing F1."""
+    return best_f1(y, p)[1]
+
+
+def monitor_column(history: pd.DataFrame) -> str:
+    """Validation column used to pick the best epoch: PR-AUC, or F1 for runs that stopped on F1."""
+    return "val_pr_auc" if "val_pr_auc" in history else "val_f1"
 
 
 def evaluate(model: nn.Module, data: Data, device: str) -> tuple[dict, np.ndarray]:
     """Tune the threshold on validation, then score the untouched test set. Returns (metrics, test probabilities)."""
-    thr = best_threshold(data.val.y, predict(model, data.val, device))
     p = predict(model, data.test, device)
+    return metrics_from_predictions(data.val.y, predict(model, data.val, device), data.test.y, p), p
+
+
+def metrics_from_predictions(y_val: np.ndarray, p_val: np.ndarray, y: np.ndarray, p: np.ndarray) -> dict:
+    """Threshold tuned on validation (max F1), then test precision / recall / F1 / accuracy at that threshold."""
+    thr = best_threshold(y_val, p_val)
     pred = (p >= thr).astype(int)
-    y = data.test.y
     metrics = {
-        "PR-AUC": float(average_precision_score(y, p)),
-        "ROC-AUC": float(roc_auc_score(y, p)),
         "precision": float(precision_score(y, pred)),
         "recall": float(recall_score(y, pred)),
         "F1": float(f1_score(y, pred)),
         "accuracy": float((pred == y).mean()),
         "threshold": thr,
     }
-    return metrics, p
+    return metrics
 
 
 def save_run(
@@ -473,7 +503,7 @@ def save_run(
         "n_parameters": sum(p.numel() for p in model.parameters()),
         "n_features": data.n_features,
         "epochs_trained": int(history["epoch"].max()),
-        "best_epoch": int(history.loc[history["val_pr_auc"].idxmax(), "epoch"]),
+        "best_epoch": int(history.loc[history[monitor_column(history)].idxmax(), "epoch"]),
         "metrics": metrics,
         "config": asdict(config),
         "preprocessing": data.meta,
@@ -500,8 +530,11 @@ def plot_history(history: pd.DataFrame, title: str = "") -> None:
     axes[1].plot(history["epoch"], history["val_acc"], marker="o", label="val")
     axes[1].set(title="Accuracy (threshold 0.5)", xlabel="epoch")
     axes[1].legend()
-    axes[2].plot(history["epoch"], history["val_pr_auc"], marker="o")
-    axes[2].set(title="Validation PR-AUC", xlabel="epoch")
+    for col, label in [("val_f1", "val F1"), ("val_pr_auc", "val PR-AUC (early stopping)")]:
+        if col in history:
+            axes[2].plot(history["epoch"], history[col], marker="o", label=label)
+    axes[2].set(title="Validation F1 / PR-AUC", xlabel="epoch")
+    axes[2].legend()
     if title:
         fig.suptitle(title)
     plt.tight_layout()

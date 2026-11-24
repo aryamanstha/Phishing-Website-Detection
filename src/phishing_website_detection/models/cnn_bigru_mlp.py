@@ -1,6 +1,6 @@
 """Char-CNN + BiGRU + attention + MLP feature branch (late fusion).
 
-Used as the "deep" part of the Wide & Deep model (cnn_bigru_mlp_tfidf.py).
+Used as the neural part of the TF-IDF + CNN-BiGRU-attention + MLP model (cnn_bigru_mlp_tfidf.py).
 
 URL ───────→ encoder (128) → LayerNorm ──────────────────┐
                                                          ├→ concat (160) → dropout 0.5 → dense(64) → ReLU → dropout 0.5 → logit

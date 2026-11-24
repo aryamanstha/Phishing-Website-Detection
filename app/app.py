@@ -226,13 +226,7 @@ st.markdown(
     f'<span style="font-size: 1.6rem; font-weight: 700; color: {color}">{verdict}</span>'
     f'<span style="font-size: 1.05rem; margin-left: 1rem">phishing probability <b>{e.probability:.1%}</b> '
     f'(threshold {e.threshold:.1%})</span>'
-    f'<div style="font-size: 0.9rem; opacity: 0.75; margin-top: 0.3rem">Model: {html.escape(detector.name)}</div>'
-    + (
-        f'<div style="font-size: 0.95rem; margin-top: 0.3rem">Actual label in the dataset: <b>{known_labels[e.url]}</b> '
-        f'{"✅ correct" if (known_labels[e.url] == "phishing") == e.is_phishing else "❌ wrong"}</div>'
-        if e.url in known_labels else ""
-    )
-    + "</div>",
+    f'<div style="font-size: 0.9rem; opacity: 0.75; margin-top: 0.3rem">Model: {html.escape(detector.name)}</div></div>',
     unsafe_allow_html=True,
 )
 st.progress(min(max(e.probability, 0.0), 1.0))

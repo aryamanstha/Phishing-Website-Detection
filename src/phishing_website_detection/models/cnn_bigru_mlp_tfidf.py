@@ -4,9 +4,9 @@ TF-IDF char 3-5-grams (sparse) → linear layer (TF-IDF linear part) ───�
                                                                             ├→ linear logit + neural logit → sigmoid
 URL + numeric features → CNNBiGRUMLP (see cnn_bigru_mlp.py) (neural part) ──┘
 
-The TF-IDF linear part is a logistic regression over TF-IDF n-grams (one weight per n-gram),
+The TF-IDF linear part is a linear layer over TF-IDF n-grams (one weight per n-gram),
 so it can memorize specific patterns such as ".tk/" or "-login". The neural part is the
-unchanged CNN-BiGRU-attention + MLP model. Because both are trained jointly on one loss,
+CNN-BiGRU-attention encoder with the MLP head (cnn_bigru_mlp.py). Because both are trained jointly on one loss,
 the neural part learns what the TF-IDF n-grams miss (joint linear + neural training as in
 Cheng et al., 2016).
 

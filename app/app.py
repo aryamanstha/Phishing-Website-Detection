@@ -24,14 +24,10 @@ RUNS = {
     "deepfm_cnn_bigru": "DeepFM + CNN-BiGRU-attention",
 }
 
-# Examples are drawn at random from the test set: URLs from domains the models never saw
-# during training, with their actual labels from the dataset.
 N_EXAMPLES_PER_CLASS = 4
 DATASET = Path(RUNS_DIR).parent / "dataset" / "processed_dataset.csv"
 
-# Default decision threshold. 0.5 favors catching phishing (recall) over avoiding false alarms;
-# each model's best-F1 threshold from validation is about 0.63-0.67.
-DEFAULT_THRESHOLD = 0.50
+THRESHOLD = 0.50
 
 st.set_page_config(page_title="Phishing URL Detector", page_icon="🛡️", layout="wide")
 
@@ -62,17 +58,10 @@ with st.sidebar:
     run = st.selectbox("Model", list(available), format_func=available.get, label_visibility="collapsed")
     detector = load_detector(run)
 
-    st.header("Decision threshold")
-    threshold = st.slider(
-        "Flag a URL as phishing when its probability is at least", 0.05, 0.95, DEFAULT_THRESHOLD, 0.01,
-        format="%.2f",
-        help="Lower = catches more phishing but raises more false alarms. "
-             f"The value that maximized F1 on validation for this model is {detector.threshold:.2f}.",
-    )
-    st.caption(f"Default {DEFAULT_THRESHOLD:.0%}. Best-F1 threshold for this model: {detector.threshold:.0%}.")
-
+    threshold = THRESHOLD
+    st.header("Test-set performance")
     m = detector.metrics_at(threshold)
-    st.caption(f"Test-set performance at this threshold (102,021 URLs from unseen domains)")
+    st.caption(f"At a decision threshold of {threshold:.0%} (102,021 URLs from unseen domains)")
     c1, c2 = st.columns(2)
     c1.metric("F1", f"{m['F1']:.3f}")
     c2.metric("Accuracy", f"{m['accuracy']:.3f}")

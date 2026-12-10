@@ -19,3 +19,7 @@ report/
 # Data and trained models (too large for GitHub; see README for how to recreate them)
 /dataset/
 /models/
+
+# Editor configuration
+.claude/
+.vscode/

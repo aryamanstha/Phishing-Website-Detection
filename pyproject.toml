@@ -1,7 +1,7 @@
 [project]
 name = "phishing-website-detection"
 version = "0.1.0"
-description = "Add your description here"
+description = "Phishing URL detection from the URL string alone, with hybrid character-level deep learning models (TF-IDF + CNN-BiGRU-attention + MLP, DeepFM, GraphSAGE) and a Streamlit app that explains each prediction."
 readme = "README.md"
 authors = [
     { name = "Aryaman Shrestha", email = "aryaman.xrestha@gmail.com" }
@@ -27,4 +27,8 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "ipykernel>=7.4.0",
+    "pytest>=9.2.0",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
